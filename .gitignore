@@ -1,0 +1,4 @@
+/kubectl-netdoctor
+/kubectl-netdoctor.exe
+coverage.out
+*.coverprofile
