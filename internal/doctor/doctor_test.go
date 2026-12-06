@@ -1,0 +1,396 @@
+package doctor
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestAnalyzeServices(t *testing.T) {
+	state := &ClusterState{
+		Services: []Service{
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "web"},
+				Spec:     ServiceSpec{Type: "ClusterIP", ClusterIP: "10.96.0.10"},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "api-np"},
+				Spec:     ServiceSpec{Type: "NodePort", ClusterIP: "10.96.0.11"},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "edge-lb"},
+				Spec:     ServiceSpec{Type: "LoadBalancer", ClusterIP: "10.96.0.12"},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "healthy"},
+				Spec:     ServiceSpec{Type: "ClusterIP", ClusterIP: "10.96.0.13"},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "ext"},
+				Spec:     ServiceSpec{Type: "ExternalName", ExternalName: "example.com"},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "headless"},
+				Spec:     ServiceSpec{Type: "ClusterIP", ClusterIP: "None"},
+			},
+		},
+		Endpoints: []Endpoints{
+			// web has no Endpoints entry at all
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "api-np"},
+				Subsets: []EndpointSubset{
+					{NotReadyAddresses: []EndpointAddress{{IP: "10.0.0.2"}}},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "edge-lb"},
+				Subsets:  nil,
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "healthy"},
+				Subsets: []EndpointSubset{
+					{Addresses: []EndpointAddress{{IP: "10.0.0.3"}}},
+				},
+			},
+		},
+	}
+
+	report := Analyze(state)
+	if report.Summary.ServicesChecked != 4 {
+		t.Fatalf("expected 4 services checked, got %d", report.Summary.ServicesChecked)
+	}
+	if len(report.Issues) != 3 {
+		t.Fatalf("expected 3 service issues, got %d: %+v", len(report.Issues), report.Issues)
+	}
+
+	gotNames := []string{report.Issues[0].Name, report.Issues[1].Name, report.Issues[2].Name}
+	wantNames := []string{"api-np", "edge-lb", "web"}
+	if !reflect.DeepEqual(gotNames, wantNames) {
+		t.Fatalf("expected failing services %v, got %v", wantNames, gotNames)
+	}
+}
+
+func TestAnalyzeIngresses(t *testing.T) {
+	state := &ClusterState{
+		Services: []Service{
+			{
+				Metadata: ObjectMeta{Namespace: "prod", Name: "frontend"},
+				Spec: ServiceSpec{
+					Type:      "ClusterIP",
+					ClusterIP: "10.96.1.10",
+					Ports: []ServicePort{
+						{Name: "http", Port: 80},
+						{Name: "metrics", Port: 9090},
+					},
+				},
+			},
+		},
+		Endpoints: []Endpoints{
+			{
+				Metadata: ObjectMeta{Namespace: "prod", Name: "frontend"},
+				Subsets:  []EndpointSubset{{Addresses: []EndpointAddress{{IP: "10.1.0.5"}}}},
+			},
+		},
+		Ingresses: []Ingress{
+			{
+				Metadata: ObjectMeta{Namespace: "prod", Name: "ok-ing"},
+				Spec: IngressSpec{
+					Rules: []IngressRule{
+						{
+							Host: "app.example.com",
+							HTTP: &HTTPIngressRule{
+								Paths: []HTTPIngressPath{
+									{
+										Path: "/",
+										Backend: IngressBackend{
+											Service: &IngressServiceBackend{
+												Name: "frontend",
+												Port: ServiceBackendPort{Number: 80},
+											},
+										},
+									},
+									{
+										Path: "/metrics",
+										Backend: IngressBackend{
+											Service: &IngressServiceBackend{
+												Name: "frontend",
+												Port: ServiceBackendPort{Name: "metrics"},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "prod", Name: "broken-ing"},
+				Spec: IngressSpec{
+					DefaultBackend: &IngressBackend{
+						Service: &IngressServiceBackend{
+							Name: "ghost-svc",
+							Port: ServiceBackendPort{Number: 8080},
+						},
+					},
+					Rules: []IngressRule{
+						{
+							Host: "bad.example.com",
+							HTTP: &HTTPIngressRule{
+								Paths: []HTTPIngressPath{
+									{
+										Path: "/bad-port",
+										Backend: IngressBackend{
+											Service: &IngressServiceBackend{
+												Name: "frontend",
+												Port: ServiceBackendPort{Number: 8443},
+											},
+										},
+									},
+									{
+										Path: "/bad-port-name",
+										Backend: IngressBackend{
+											Service: &IngressServiceBackend{
+												Name: "frontend",
+												Port: ServiceBackendPort{Name: "grpc"},
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	report := Analyze(state)
+	if report.Summary.IngressesChecked != 2 {
+		t.Fatalf("expected 2 ingresses checked, got %d", report.Summary.IngressesChecked)
+	}
+	if len(report.Issues) != 3 {
+		t.Fatalf("expected 3 ingress issues, got %d: %+v", len(report.Issues), report.Issues)
+	}
+
+	reasons := map[string]int{}
+	for _, iss := range report.Issues {
+		if iss.Name != "broken-ing" {
+			t.Fatalf("unexpected issue on %s: %+v", iss.Name, iss)
+		}
+		reasons[iss.Reason]++
+	}
+	if reasons["MissingBackendService"] != 1 || reasons["UnmatchedServicePort"] != 2 {
+		t.Fatalf("unexpected ingress issue breakdown: %+v", reasons)
+	}
+}
+
+func TestAnalyzePods(t *testing.T) {
+	state := &ClusterState{
+		Pods: []Pod{
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "crash-pod"},
+				Status: PodStatus{
+					Phase: "Running",
+					Conditions: []PodCondition{
+						{Type: "Ready", Status: "False", Reason: "ContainersNotReady"},
+					},
+					ContainerStatuses: []ContainerStatus{
+						{
+							Name:  "app",
+							State: ContainerState{Waiting: &ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+						},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "pull-pod"},
+				Status: PodStatus{
+					Phase: "Pending",
+					ContainerStatuses: []ContainerStatus{
+						{
+							Name:  "app",
+							State: ContainerState{Waiting: &ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+						},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "errpull-init"},
+				Status: PodStatus{
+					Phase: "Pending",
+					InitContainerStatuses: []ContainerStatus{
+						{
+							Name:  "init",
+							State: ContainerState{Waiting: &ContainerStateWaiting{Reason: "ErrImagePull"}},
+						},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "oom-pod"},
+				Status: PodStatus{
+					Phase: "Running",
+					Conditions: []PodCondition{
+						{Type: "Ready", Status: "True"},
+					},
+					ContainerStatuses: []ContainerStatus{
+						{
+							Name:         "worker",
+							Ready:        true,
+							RestartCount: 2,
+							LastTerminationState: ContainerState{
+								Terminated: &ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137},
+							},
+						},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "unready-pod"},
+				Status: PodStatus{
+					Phase: "Running",
+					Conditions: []PodCondition{
+						{Type: "Ready", Status: "False", Reason: "ContainersNotReady"},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "completed-job"},
+				Status: PodStatus{
+					Phase: "Succeeded",
+					Conditions: []PodCondition{
+						{Type: "Ready", Status: "False", Reason: "PodCompleted"},
+					},
+				},
+			},
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "healthy-pod"},
+				Status: PodStatus{
+					Phase: "Running",
+					Conditions: []PodCondition{
+						{Type: "Ready", Status: "True"},
+					},
+				},
+			},
+		},
+	}
+
+	report := Analyze(state)
+	if report.Summary.PodsChecked != 7 {
+		t.Fatalf("expected 7 pods checked, got %d", report.Summary.PodsChecked)
+	}
+	if len(report.Issues) != 5 {
+		t.Fatalf("expected 5 pod issues, got %d: %+v", len(report.Issues), report.Issues)
+	}
+
+	got := map[string]string{}
+	for _, iss := range report.Issues {
+		got[iss.Name] = iss.Reason
+	}
+	want := map[string]string{
+		"crash-pod":    "CrashLoopBackOff",
+		"pull-pod":     "ImagePullBackOff",
+		"errpull-init": "ErrImagePull",
+		"oom-pod":      "OOMKilled",
+		"unready-pod":  "PodNotReady",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expected pod issues %v, got %v", want, got)
+	}
+}
+
+func TestAnalyzePVCs(t *testing.T) {
+	state := &ClusterState{
+		PersistentVolumeClaims: []PersistentVolumeClaim{
+			{Metadata: ObjectMeta{Namespace: "data", Name: "pending-claim"}, Status: PVCStatus{Phase: "Pending"}},
+			{Metadata: ObjectMeta{Namespace: "data", Name: "bound-claim"}, Status: PVCStatus{Phase: "Bound"}},
+		},
+	}
+
+	report := Analyze(state)
+	if report.Summary.PVCsChecked != 2 {
+		t.Fatalf("expected 2 PVCs checked, got %d", report.Summary.PVCsChecked)
+	}
+	if len(report.Issues) != 1 {
+		t.Fatalf("expected 1 PVC issue, got %d", len(report.Issues))
+	}
+	if report.Issues[0].Name != "pending-claim" || report.Issues[0].Reason != "PVCPending" {
+		t.Fatalf("unexpected PVC issue: %+v", report.Issues[0])
+	}
+}
+
+func TestLoadFromDirAndAnalyze(t *testing.T) {
+	dir := t.TempDir()
+
+	fixtures := map[string]string{
+		"services.json":               `{"apiVersion":"v1","kind":"List","items":[{"metadata":{"namespace":"app","name":"svc-a"},"spec":{"type":"ClusterIP","clusterIP":"10.96.0.5"}}]}`,
+		"endpoints.json":              `{"apiVersion":"v1","kind":"List","items":[{"metadata":{"namespace":"app","name":"svc-a"},"subsets":[]}]}`,
+		"ingresses.json":              `{"apiVersion":"networking.k8s.io/v1","kind":"List","items":[]}`,
+		"pods.json":                   `{"apiVersion":"v1","kind":"List","items":[]}`,
+		"persistentvolumeclaims.json": `{"apiVersion":"v1","kind":"List","items":[{"metadata":{"namespace":"app","name":"pvc-a"},"status":{"phase":"Pending"}}]}`,
+	}
+	for name, body := range fixtures {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("write fixture %s: %v", name, err)
+		}
+	}
+
+	state, err := LoadFromDir(dir)
+	if err != nil {
+		t.Fatalf("LoadFromDir failed: %v", err)
+	}
+	report := Analyze(state)
+	if report.Summary.TotalIssues != 2 {
+		t.Fatalf("expected 2 issues from fixtures, got %d: %+v", report.Summary.TotalIssues, report.Issues)
+	}
+	if report.Summary.Errors != 1 || report.Summary.Warnings != 1 {
+		t.Fatalf("unexpected summary counts: %+v", report.Summary)
+	}
+}
+
+func TestLoadFromDirMissing(t *testing.T) {
+	if _, err := LoadFromDir(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+		t.Fatal("expected error for missing input dir")
+	}
+}
+
+func TestLoadFromKubectlWithRunner(t *testing.T) {
+	var calls [][]string
+	runner := func(name string, args ...string) ([]byte, error) {
+		if name != "kubectl" {
+			return nil, fmt.Errorf("unexpected command %s", name)
+		}
+		calls = append(calls, args)
+		return []byte(`{"items":[]}`), nil
+	}
+
+	state, err := LoadFromKubectlWithRunner("staging", false, runner)
+	if err != nil {
+		t.Fatalf("LoadFromKubectlWithRunner failed: %v", err)
+	}
+	if state == nil || len(calls) != 5 {
+		t.Fatalf("expected 5 kubectl calls, got %d", len(calls))
+	}
+
+	expectedResources := []string{"services", "endpoints", "ingresses", "pods", "persistentvolumeclaims"}
+	for i, res := range expectedResources {
+		want := []string{"get", res, "-o", "json", "-n", "staging"}
+		if !reflect.DeepEqual(calls[i], want) {
+			t.Fatalf("call %d = %v, want %v", i, calls[i], want)
+		}
+	}
+
+	calls = nil
+	if _, err := LoadFromKubectlWithRunner("", true, runner); err != nil {
+		t.Fatalf("LoadFromKubectlWithRunner -A failed: %v", err)
+	}
+	for i, res := range expectedResources {
+		want := []string{"get", res, "-o", "json", "-A"}
+		if !reflect.DeepEqual(calls[i], want) {
+			t.Fatalf("all-namespaces call %d = %v, want %v", i, calls[i], want)
+		}
+	}
+}
