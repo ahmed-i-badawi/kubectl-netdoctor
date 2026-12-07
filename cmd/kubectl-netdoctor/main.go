@@ -1,0 +1,124 @@
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/OSS_USER/kubectl-netdoctor/internal/doctor"
+)
+
+var version = "0.1.0"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// Exit codes: 0 when clean (or issues without --fail-on-issues), 1 on runtime/check failure, 2 on invalid flags.
+func run(args []string, stdout, stderr io.Writer) int {
+	var (
+		namespace     string
+		allNamespaces bool
+		inputDir      string
+		format        string
+		failOnIssues  bool
+		showVersion   bool
+	)
+
+	fs := flag.NewFlagSet("kubectl-netdoctor", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&namespace, "n", "", "Kubernetes namespace to inspect")
+	fs.StringVar(&namespace, "namespace", "", "Kubernetes namespace to inspect")
+	fs.BoolVar(&allNamespaces, "A", false, "Inspect all namespaces")
+	fs.BoolVar(&allNamespaces, "all-namespaces", false, "Inspect all namespaces")
+	fs.StringVar(&inputDir, "input-dir", "", "Load cluster JSON fixtures from a directory instead of calling kubectl")
+	fs.StringVar(&format, "format", "table", "Output format: table or json")
+	fs.BoolVar(&failOnIssues, "fail-on-issues", false, "Exit with code 1 if any issues are detected")
+	fs.BoolVar(&showVersion, "version", false, "Print version information and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	if showVersion {
+		fmt.Fprintf(stdout, "kubectl-netdoctor %s\n", version)
+		return 0
+	}
+
+	format = strings.ToLower(strings.TrimSpace(format))
+	if format != "table" && format != "json" {
+		fmt.Fprintf(stderr, "error: invalid --format %q (must be table or json)\n", format)
+		return 2
+	}
+
+	var (
+		state *doctor.ClusterState
+		err   error
+	)
+
+	if inputDir != "" {
+		state, err = doctor.LoadFromDir(inputDir)
+		if err == nil && namespace != "" && !allNamespaces {
+			state = state.FilterNamespace(namespace)
+		}
+	} else {
+		state, err = doctor.LoadFromKubectl(namespace, allNamespaces)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 1
+	}
+
+	report := doctor.Analyze(state)
+
+	switch format {
+	case "json":
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
+			fmt.Fprintf(stderr, "error encoding json: %v\n", err)
+			return 1
+		}
+	case "table":
+		renderTable(stdout, report)
+	}
+
+	if failOnIssues && report.Summary.TotalIssues > 0 {
+		return 1
+	}
+	return 0
+}
+
+func renderTable(w io.Writer, report doctor.Report) {
+	if len(report.Issues) == 0 {
+		fmt.Fprintln(w, "No issues found.")
+	} else {
+		tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(tw, "KIND\tNAMESPACE\tNAME\tSEVERITY\tREASON\tMESSAGE")
+		for _, iss := range report.Issues {
+			ns := iss.Namespace
+			if ns == "" {
+				ns = "-"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+				iss.Kind, ns, iss.Name, iss.Severity, iss.Reason, iss.Message)
+		}
+		_ = tw.Flush()
+	}
+
+	fmt.Fprintf(
+		w,
+		"\nSummary: checked %d services, %d ingresses, %d pods, %d pvcs | issues: %d (%d errors, %d warnings)\n",
+		report.Summary.ServicesChecked,
+		report.Summary.IngressesChecked,
+		report.Summary.PodsChecked,
+		report.Summary.PVCsChecked,
+		report.Summary.TotalIssues,
+		report.Summary.Errors,
+		report.Summary.Warnings,
+	)
+}
