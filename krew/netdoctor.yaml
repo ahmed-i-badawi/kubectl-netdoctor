@@ -1,0 +1,48 @@
+apiVersion: krew.googlecontainertools.github.com/v1alpha2
+kind: Plugin
+metadata:
+  name: netdoctor
+spec:
+  version: v0.1.0
+  homepage: https://github.com/OSS_USER/kubectl-netdoctor
+  shortDescription: Diagnose broken Kubernetes Services, Ingresses, Pods, and PVCs
+  description: |
+    kubectl-netdoctor inspects Services, Endpoints, Ingresses, Pods, and
+    PersistentVolumeClaims in a Kubernetes cluster (or offline JSON fixtures)
+    and reports common networking and workload health issues.
+  platforms:
+    - selector:
+        matchLabels:
+          os: linux
+          arch: amd64
+      uri: https://github.com/OSS_USER/kubectl-netdoctor/releases/download/v0.1.0/kubectl-netdoctor_v0.1.0_linux_amd64.tar.gz
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      bin: kubectl-netdoctor
+    - selector:
+        matchLabels:
+          os: linux
+          arch: arm64
+      uri: https://github.com/OSS_USER/kubectl-netdoctor/releases/download/v0.1.0/kubectl-netdoctor_v0.1.0_linux_arm64.tar.gz
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      bin: kubectl-netdoctor
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: amd64
+      uri: https://github.com/OSS_USER/kubectl-netdoctor/releases/download/v0.1.0/kubectl-netdoctor_v0.1.0_darwin_amd64.tar.gz
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      bin: kubectl-netdoctor
+    - selector:
+        matchLabels:
+          os: darwin
+          arch: arm64
+      uri: https://github.com/OSS_USER/kubectl-netdoctor/releases/download/v0.1.0/kubectl-netdoctor_v0.1.0_darwin_arm64.tar.gz
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      bin: kubectl-netdoctor
+    - selector:
+        matchLabels:
+          os: windows
+          arch: amd64
+      uri: https://github.com/OSS_USER/kubectl-netdoctor/releases/download/v0.1.0/kubectl-netdoctor_v0.1.0_windows_amd64.zip
+      sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      bin: kubectl-netdoctor.exe
