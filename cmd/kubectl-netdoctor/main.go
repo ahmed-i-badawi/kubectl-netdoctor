@@ -25,6 +25,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		allNamespaces bool
 		inputDir      string
 		format        string
+		minSeverity   string
 		failOnIssues  bool
 		showVersion   bool
 	)
@@ -37,6 +38,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.BoolVar(&allNamespaces, "all-namespaces", false, "Inspect all namespaces")
 	fs.StringVar(&inputDir, "input-dir", "", "Load cluster JSON fixtures from a directory instead of calling kubectl")
 	fs.StringVar(&format, "format", "table", "Output format: table or json")
+	fs.StringVar(&minSeverity, "min-severity", string(doctor.SeverityWarning), "Minimum issue severity to report: warning or error")
 	fs.BoolVar(&failOnIssues, "fail-on-issues", false, "Exit with code 1 if any issues are detected")
 	fs.BoolVar(&showVersion, "version", false, "Print version information and exit")
 
@@ -52,6 +54,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	format = strings.ToLower(strings.TrimSpace(format))
 	if format != "table" && format != "json" {
 		fmt.Fprintf(stderr, "error: invalid --format %q (must be table or json)\n", format)
+		return 2
+	}
+
+	minSeverity = strings.ToLower(strings.TrimSpace(minSeverity))
+	if minSeverity != string(doctor.SeverityWarning) && minSeverity != string(doctor.SeverityError) {
+		fmt.Fprintf(stderr, "error: invalid --min-severity %q (must be warning or error)\n", minSeverity)
 		return 2
 	}
 
@@ -73,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	report := doctor.Analyze(state)
+	report := doctor.FilterReport(doctor.Analyze(state), doctor.Severity(minSeverity))
 
 	switch format {
 	case "json":

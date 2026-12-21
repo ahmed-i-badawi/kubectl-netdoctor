@@ -437,6 +437,43 @@ func Analyze(state *ClusterState) Report {
 	return report
 }
 
+func severityRank(s Severity) int {
+	switch s {
+	case SeverityError:
+		return 2
+	case SeverityWarning:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// FilterReport returns a copy of report keeping only issues at or above minSeverity.
+func FilterReport(report Report, minSeverity Severity) Report {
+	minRank := severityRank(minSeverity)
+	filtered := make([]Issue, 0, len(report.Issues))
+	var errorsCount, warningsCount int
+
+	for _, iss := range report.Issues {
+		if severityRank(iss.Severity) < minRank {
+			continue
+		}
+		filtered = append(filtered, iss)
+		switch iss.Severity {
+		case SeverityError:
+			errorsCount++
+		case SeverityWarning:
+			warningsCount++
+		}
+	}
+
+	report.Issues = filtered
+	report.Summary.TotalIssues = len(filtered)
+	report.Summary.Errors = errorsCount
+	report.Summary.Warnings = warningsCount
+	return report
+}
+
 func checkServices(services []Service, epMap map[resourceKey]Endpoints, report *Report) {
 	for _, svc := range services {
 		svcType := svc.Spec.Type

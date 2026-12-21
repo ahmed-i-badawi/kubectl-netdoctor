@@ -394,3 +394,35 @@ func TestLoadFromKubectlWithRunner(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterReportMinSeverity(t *testing.T) {
+	state := &ClusterState{
+		Services: []Service{
+			{Metadata: ObjectMeta{Namespace: "default", Name: "web"}, Spec: ServiceSpec{Type: "ClusterIP"}},
+		},
+		PersistentVolumeClaims: []PersistentVolumeClaim{
+			{Metadata: ObjectMeta{Namespace: "default", Name: "pvc-1"}, Status: PVCStatus{Phase: "Pending"}},
+		},
+	}
+
+	full := Analyze(state)
+	if full.Summary.TotalIssues != 2 || full.Summary.Errors != 1 || full.Summary.Warnings != 1 {
+		t.Fatalf("unexpected initial report summary: %+v", full.Summary)
+	}
+
+	warnOrAbove := FilterReport(full, SeverityWarning)
+	if warnOrAbove.Summary.TotalIssues != 2 || warnOrAbove.Summary.Errors != 1 || warnOrAbove.Summary.Warnings != 1 {
+		t.Fatalf("expected warning filter to keep both issues, got %+v", warnOrAbove.Summary)
+	}
+
+	onlyErrors := FilterReport(full, SeverityError)
+	if onlyErrors.Summary.TotalIssues != 1 || onlyErrors.Summary.Errors != 1 || onlyErrors.Summary.Warnings != 0 {
+		t.Fatalf("expected error filter to keep 1 error and 0 warnings, got %+v", onlyErrors.Summary)
+	}
+	if len(onlyErrors.Issues) != 1 || onlyErrors.Issues[0].Severity != SeverityError {
+		t.Fatalf("expected only error issue, got %+v", onlyErrors.Issues)
+	}
+	if onlyErrors.Summary.ServicesChecked != 1 || onlyErrors.Summary.PVCsChecked != 1 {
+		t.Fatalf("expected checked resource counts preserved, got %+v", onlyErrors.Summary)
+	}
+}

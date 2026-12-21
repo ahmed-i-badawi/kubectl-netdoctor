@@ -48,6 +48,7 @@ kubectl krew install --manifest=krew/netdoctor.yaml
 | `-A`, `--all-namespaces` | `false` | Inspect all namespaces |
 | `--input-dir` | `""` | Read offline JSON dumps (`kubectl get <res> -o json`) instead of calling `kubectl` |
 | `--format` | `table` | Output format: `table` or `json` |
+| `--min-severity` | `warning` | Minimum severity to report: `warning` or `error` |
 | `--fail-on-issues` | `false` | Exit 1 when any issue is found |
 | `--version` | `false` | Print version and exit |
 
