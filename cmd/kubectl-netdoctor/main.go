@@ -9,7 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/OSS_USER/kubectl-netdoctor/internal/doctor"
+	"github.com/ahmed-i-badawi/kubectl-netdoctor/internal/doctor"
 )
 
 var version = "0.1.0"

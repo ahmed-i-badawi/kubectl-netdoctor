@@ -24,7 +24,7 @@ Summary: checked 6 services, 2 ingresses, 14 pods, 3 pvcs | issues: 3 (2 errors,
 With Go 1.24+:
 
 ```sh
-go install github.com/OSS_USER/kubectl-netdoctor/cmd/kubectl-netdoctor@latest
+go install github.com/ahmed-i-badawi/kubectl-netdoctor/cmd/kubectl-netdoctor@latest
 ```
 
 From a local checkout using `make`:
