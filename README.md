@@ -49,6 +49,7 @@ kubectl krew install --manifest=krew/netdoctor.yaml
 | `--input-dir` | `""` | Read offline JSON dumps (`kubectl get <res> -o json`) instead of calling `kubectl` |
 | `--format` | `table` | Output format: `table` or `json` |
 | `--min-severity` | `warning` | Minimum severity to report: `warning` or `error` |
+| `--only-kind` | `""` | Comma-separated resource kinds to check: `service`, `ingress`, `pod`, `pvc` |
 | `--fail-on-issues` | `false` | Exit 1 when any issue is found |
 | `--version` | `false` | Print version and exit |
 
@@ -58,6 +59,12 @@ Offline mode example:
 kubectl get svc,ep,ing,po,pvc -n payments -o json
 # or per-resource files: services.json, endpoints.json, ingresses.json, pods.json, persistentvolumeclaims.json
 kubectl netdoctor --input-dir ./fixtures --format=json
+```
+
+Filter checks to specific resource kinds with `--only-kind`:
+
+```sh
+kubectl netdoctor -n payments --only-kind=service,ingress
 ```
 
 ## Limitations
