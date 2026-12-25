@@ -12,7 +12,7 @@ import (
 	"github.com/ahmed-i-badawi/kubectl-netdoctor/internal/doctor"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -26,6 +26,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		inputDir      string
 		format        string
 		minSeverity   string
+		onlyKind      string
 		failOnIssues  bool
 		showVersion   bool
 	)
@@ -39,6 +40,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&inputDir, "input-dir", "", "Load cluster JSON fixtures from a directory instead of calling kubectl")
 	fs.StringVar(&format, "format", "table", "Output format: table or json")
 	fs.StringVar(&minSeverity, "min-severity", string(doctor.SeverityWarning), "Minimum issue severity to report: warning or error")
+	fs.StringVar(&onlyKind, "only-kind", "", "Comma-separated list of resource kinds to check: service,ingress,pod,pvc")
 	fs.BoolVar(&failOnIssues, "fail-on-issues", false, "Exit with code 1 if any issues are detected")
 	fs.BoolVar(&showVersion, "version", false, "Print version information and exit")
 
@@ -63,10 +65,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	var (
-		state *doctor.ClusterState
-		err   error
-	)
+	kinds, err := doctor.ParseKinds(onlyKind)
+	if err != nil {
+		fmt.Fprintf(stderr, "error: %v\n", err)
+		return 2
+	}
+
+	var state *doctor.ClusterState
 
 	if inputDir != "" {
 		state, err = doctor.LoadFromDir(inputDir)
@@ -81,7 +86,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	report := doctor.FilterReport(doctor.Analyze(state), doctor.Severity(minSeverity))
+	report := doctor.FilterReport(
+		doctor.AnalyzeWithOptions(state, doctor.AnalyzeOptions{Kinds: kinds}),
+		doctor.Severity(minSeverity),
+	)
 
 	switch format {
 	case "json":

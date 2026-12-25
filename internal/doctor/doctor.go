@@ -19,6 +19,19 @@ const (
 	SeverityWarning Severity = "warning"
 )
 
+type Kind string
+
+const (
+	KindService Kind = "service"
+	KindIngress Kind = "ingress"
+	KindPod     Kind = "pod"
+	KindPVC     Kind = "pvc"
+)
+
+type AnalyzeOptions struct {
+	Kinds []Kind
+}
+
 type Issue struct {
 	Kind      string   `json:"kind"`
 	Namespace string   `json:"namespace"`
@@ -384,12 +397,61 @@ func decodeList[T any](data []byte) ([]T, error) {
 	return env.Items, nil
 }
 
+// ParseKinds parses a comma-separated list of resource kinds (service, ingress, pod, pvc).
+func ParseKinds(raw string) ([]Kind, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+
+	var kinds []Kind
+	seen := make(map[Kind]struct{})
+	for _, part := range strings.Split(raw, ",") {
+		token := strings.ToLower(strings.TrimSpace(part))
+		if token == "" {
+			continue
+		}
+		var kind Kind
+		switch token {
+		case "service", "services", "svc":
+			kind = KindService
+		case "ingress", "ingresses", "ing":
+			kind = KindIngress
+		case "pod", "pods", "po":
+			kind = KindPod
+		case "pvc", "pvcs", "persistentvolumeclaim", "persistentvolumeclaims":
+			kind = KindPVC
+		default:
+			return nil, fmt.Errorf("invalid kind %q (must be service, ingress, pod, or pvc)", strings.TrimSpace(part))
+		}
+		if _, ok := seen[kind]; ok {
+			continue
+		}
+		seen[kind] = struct{}{}
+		kinds = append(kinds, kind)
+	}
+
+	if len(kinds) == 0 {
+		return nil, fmt.Errorf("invalid kind filter %q (must include at least one of service, ingress, pod, pvc)", raw)
+	}
+	return kinds, nil
+}
+
 func Analyze(state *ClusterState) Report {
+	return AnalyzeWithOptions(state, AnalyzeOptions{})
+}
+
+func AnalyzeWithOptions(state *ClusterState, opts AnalyzeOptions) Report {
 	report := Report{
 		Issues: []Issue{},
 	}
 	if state == nil {
 		return report
+	}
+
+	runAll := len(opts.Kinds) == 0
+	enabled := make(map[Kind]bool, len(opts.Kinds))
+	for _, k := range opts.Kinds {
+		enabled[k] = true
 	}
 
 	svcMap := make(map[resourceKey]Service, len(state.Services))
@@ -402,10 +464,18 @@ func Analyze(state *ClusterState) Report {
 		epMap[resourceKey{Namespace: ep.Metadata.Namespace, Name: ep.Metadata.Name}] = ep
 	}
 
-	checkServices(state.Services, epMap, &report)
-	checkIngresses(state.Ingresses, svcMap, &report)
-	checkPods(state.Pods, &report)
-	checkPVCs(state.PersistentVolumeClaims, &report)
+	if runAll || enabled[KindService] {
+		checkServices(state.Services, epMap, &report)
+	}
+	if runAll || enabled[KindIngress] {
+		checkIngresses(state.Ingresses, svcMap, &report)
+	}
+	if runAll || enabled[KindPod] {
+		checkPods(state.Pods, &report)
+	}
+	if runAll || enabled[KindPVC] {
+		checkPVCs(state.PersistentVolumeClaims, &report)
+	}
 
 	sort.Slice(report.Issues, func(i, j int) bool {
 		a, b := report.Issues[i], report.Issues[j]

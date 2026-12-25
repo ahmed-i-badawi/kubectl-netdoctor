@@ -426,3 +426,70 @@ func TestFilterReportMinSeverity(t *testing.T) {
 		t.Fatalf("expected checked resource counts preserved, got %+v", onlyErrors.Summary)
 	}
 }
+
+func TestParseKindsAndAnalyzeWithOptions(t *testing.T) {
+	kinds, err := ParseKinds(" service, POD , ingress,pvc,service ")
+	if err != nil {
+		t.Fatalf("ParseKinds failed: %v", err)
+	}
+	wantKinds := []Kind{KindService, KindPod, KindIngress, KindPVC}
+	if !reflect.DeepEqual(kinds, wantKinds) {
+		t.Fatalf("got kinds %v, want %v", kinds, wantKinds)
+	}
+
+	if empty, err := ParseKinds("   "); err != nil || empty != nil {
+		t.Fatalf("expected nil, nil for empty kind filter, got %v, %v", empty, err)
+	}
+
+	if _, err := ParseKinds("deployment"); err == nil {
+		t.Fatal("expected error for unsupported kind")
+	}
+	if _, err := ParseKinds(","); err == nil {
+		t.Fatal("expected error for empty comma-only kind filter")
+	}
+
+	state := &ClusterState{
+		Services: []Service{
+			{Metadata: ObjectMeta{Namespace: "default", Name: "web"}, Spec: ServiceSpec{Type: "ClusterIP"}},
+		},
+		Ingresses: []Ingress{
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "web-ing"},
+				Spec: IngressSpec{
+					DefaultBackend: &IngressBackend{
+						Service: &IngressServiceBackend{
+							Name: "missing-svc",
+							Port: ServiceBackendPort{Number: 80},
+						},
+					},
+				},
+			},
+		},
+		Pods: []Pod{
+			{
+				Metadata: ObjectMeta{Namespace: "default", Name: "bad-pod"},
+				Status: PodStatus{
+					Phase:      "Running",
+					Conditions: []PodCondition{{Type: "Ready", Status: "False"}},
+				},
+			},
+		},
+		PersistentVolumeClaims: []PersistentVolumeClaim{
+			{Metadata: ObjectMeta{Namespace: "default", Name: "pending-pvc"}, Status: PVCStatus{Phase: "Pending"}},
+		},
+	}
+
+	report := AnalyzeWithOptions(state, AnalyzeOptions{Kinds: []Kind{KindIngress, KindPVC}})
+	if report.Summary.ServicesChecked != 0 || report.Summary.PodsChecked != 0 {
+		t.Fatalf("expected services and pods not checked, got %+v", report.Summary)
+	}
+	if report.Summary.IngressesChecked != 1 || report.Summary.PVCsChecked != 1 {
+		t.Fatalf("expected 1 ingress and 1 pvc checked, got %+v", report.Summary)
+	}
+	if report.Summary.TotalIssues != 2 {
+		t.Fatalf("expected 2 issues, got %d: %+v", report.Summary.TotalIssues, report.Issues)
+	}
+	if report.Issues[0].Kind != "Ingress" || report.Issues[1].Kind != "PersistentVolumeClaim" {
+		t.Fatalf("unexpected filtered issue kinds: %+v", report.Issues)
+	}
+}
