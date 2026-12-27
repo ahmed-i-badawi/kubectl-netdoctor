@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -491,5 +492,205 @@ func TestParseKindsAndAnalyzeWithOptions(t *testing.T) {
 	}
 	if report.Issues[0].Kind != "Ingress" || report.Issues[1].Kind != "PersistentVolumeClaim" {
 		t.Fatalf("unexpected filtered issue kinds: %+v", report.Issues)
+	}
+}
+
+func TestFixHintForIssueAndAnalyzeOption(t *testing.T) {
+	cases := []struct {
+		name     string
+		issue    Issue
+		contains []string
+	}{
+		{
+			name: "service",
+			issue: Issue{
+				Kind:      "Service",
+				Namespace: "payments",
+				Name:      "checkout-api",
+				Severity:  SeverityError,
+				Reason:    "NoReadyEndpoints",
+			},
+			contains: []string{
+				"kubectl describe svc checkout-api -n payments",
+				"kubectl get endpoints checkout-api -n payments",
+				"kubectl get events -n payments --field-selector involvedObject.name=checkout-api",
+			},
+		},
+		{
+			name: "ingress",
+			issue: Issue{
+				Kind:      "Ingress",
+				Namespace: "edge",
+				Name:      "public-ing",
+				Severity:  SeverityError,
+				Reason:    "MissingBackendService",
+			},
+			contains: []string{
+				"kubectl describe ingress public-ing -n edge",
+				"kubectl get svc -n edge",
+				"kubectl get events -n edge --field-selector involvedObject.name=public-ing",
+			},
+		},
+		{
+			name: "pod crashloop with container",
+			issue: Issue{
+				Kind:      "Pod",
+				Namespace: "prod",
+				Name:      "api-7c9",
+				Severity:  SeverityError,
+				Reason:    "CrashLoopBackOff",
+				Message:   `container "server" is in CrashLoopBackOff`,
+			},
+			contains: []string{
+				"kubectl logs api-7c9 -n prod -c server --previous --tail=100",
+				"kubectl describe pod api-7c9 -n prod",
+				"kubectl get events -n prod --field-selector involvedObject.name=api-7c9",
+			},
+		},
+		{
+			name: "pod image pull",
+			issue: Issue{
+				Kind:      "Pod",
+				Namespace: "prod",
+				Name:      "img-pod",
+				Severity:  SeverityError,
+				Reason:    "ImagePullBackOff",
+			},
+			contains: []string{
+				"kubectl describe pod img-pod -n prod",
+				"kubectl get events -n prod --field-selector involvedObject.name=img-pod",
+			},
+		},
+		{
+			name: "pvc pending",
+			issue: Issue{
+				Kind:      "PersistentVolumeClaim",
+				Namespace: "data",
+				Name:      "wal-pvc",
+				Severity:  SeverityWarning,
+				Reason:    "PVCPending",
+			},
+			contains: []string{
+				"kubectl describe pvc wal-pvc -n data",
+				"kubectl get events -n data --field-selector involvedObject.name=wal-pvc",
+				"kubectl get storageclass",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hint := FixHintForIssue(tc.issue)
+			for _, sub := range tc.contains {
+				if !strings.Contains(hint, sub) {
+					t.Fatalf("expected hint %q to contain %q", hint, sub)
+				}
+			}
+		})
+	}
+
+	state := &ClusterState{
+		Pods: []Pod{
+			{
+				Metadata: ObjectMeta{Namespace: "app", Name: "worker-1"},
+				Status: PodStatus{
+					Phase: "Running",
+					ContainerStatuses: []ContainerStatus{
+						{
+							Name:  "worker",
+							State: ContainerState{Waiting: &ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	report := AnalyzeWithOptions(state, AnalyzeOptions{IncludeFixHints: true})
+	if len(report.Issues) != 1 || report.Issues[0].FixHint == "" {
+		t.Fatalf("expected FixHint to be populated, got %+v", report.Issues)
+	}
+	if !strings.Contains(report.Issues[0].FixHint, "-c worker") {
+		t.Fatalf("expected container-specific hint, got %q", report.Issues[0].FixHint)
+	}
+}
+
+func TestRenderAndWriteHTMLReport(t *testing.T) {
+	report := Report{
+		Issues: []Issue{
+			{
+				Kind:      "Service",
+				Namespace: "payments",
+				Name:      "checkout-api",
+				Severity:  SeverityError,
+				Reason:    "NoReadyEndpoints",
+				Message:   "ClusterIP service has 0 ready addresses",
+			},
+			{
+				Kind:      "PersistentVolumeClaim",
+				Namespace: "payments",
+				Name:      "wal-<script>alert(1)</script>",
+				Severity:  SeverityWarning,
+				Reason:    "PVCPending",
+				Message:   "PersistentVolumeClaim is stuck in Pending phase",
+			},
+		},
+		Summary: Summary{
+			ServicesChecked:  3,
+			IngressesChecked: 1,
+			PodsChecked:      5,
+			PVCsChecked:      2,
+			TotalIssues:      2,
+			Errors:           1,
+			Warnings:         1,
+		},
+	}
+
+	htmlOut, err := RenderHTML(report)
+	if err != nil {
+		t.Fatalf("RenderHTML failed: %v", err)
+	}
+
+	checks := []string{
+		"kubectl-netdoctor Cluster Health Report",
+		"Services Checked",
+		"badge-error",
+		"badge-warning",
+		"payments/checkout-api",
+		"kubectl describe svc checkout-api -n payments",
+		"kubectl describe pvc",
+		"navigator.clipboard",
+		"--bg: #0b0f17",
+		"&lt;script&gt;alert(1)&lt;/script&gt;",
+	}
+	for _, want := range checks {
+		if !strings.Contains(htmlOut, want) {
+			t.Fatalf("expected HTML output to contain %q", want)
+		}
+	}
+	if strings.Contains(htmlOut, "<script>alert(1)</script>") {
+		t.Fatal("unescaped script tag found in HTML output")
+	}
+	if strings.Contains(htmlOut, "http://") || strings.Contains(htmlOut, "https://") {
+		t.Fatal("HTML report must not contain external URLs or CDN links")
+	}
+
+	emptyHTML, err := RenderHTML(Report{})
+	if err != nil {
+		t.Fatalf("RenderHTML empty failed: %v", err)
+	}
+	if !strings.Contains(emptyHTML, "All checked resources are healthy. No issues detected.") {
+		t.Fatal("expected healthy empty state in HTML report")
+	}
+
+	outPath := filepath.Join(t.TempDir(), "reports", "health.html")
+	if err := WriteHTMLReport(outPath, report); err != nil {
+		t.Fatalf("WriteHTMLReport failed: %v", err)
+	}
+	diskBytes, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read written HTML report: %v", err)
+	}
+	if !strings.Contains(string(diskBytes), "checkout-api") {
+		t.Fatal("written HTML report missing expected content")
 	}
 }

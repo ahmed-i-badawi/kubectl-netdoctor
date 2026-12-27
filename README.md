@@ -50,6 +50,8 @@ kubectl krew install --manifest=krew/netdoctor.yaml
 | `--format` | `table` | Output format: `table` or `json` |
 | `--min-severity` | `warning` | Minimum severity to report: `warning` or `error` |
 | `--only-kind` | `""` | Comma-separated resource kinds to check: `service`, `ingress`, `pod`, `pvc` |
+| `--fix-hints` | `false` | Print concrete `kubectl describe`/`logs`/`get events` remediation commands per issue |
+| `--html-report` | `""` | Write a self-contained dark-mode single-file HTML health dashboard to path |
 | `--fail-on-issues` | `false` | Exit 1 when any issue is found |
 | `--version` | `false` | Print version and exit |
 
@@ -65,6 +67,12 @@ Filter checks to specific resource kinds with `--only-kind`:
 
 ```sh
 kubectl netdoctor -n payments --only-kind=service,ingress
+```
+
+Include copy-paste remediation commands and export a standalone dark-mode HTML dashboard:
+
+```sh
+kubectl netdoctor -n payments --fix-hints --html-report ./netdoctor-report.html
 ```
 
 ## Limitations

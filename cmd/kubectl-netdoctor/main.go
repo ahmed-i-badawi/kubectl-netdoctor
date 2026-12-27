@@ -12,7 +12,7 @@ import (
 	"github.com/ahmed-i-badawi/kubectl-netdoctor/internal/doctor"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -27,6 +27,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		format        string
 		minSeverity   string
 		onlyKind      string
+		htmlReport    string
+		fixHints      bool
 		failOnIssues  bool
 		showVersion   bool
 	)
@@ -41,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&format, "format", "table", "Output format: table or json")
 	fs.StringVar(&minSeverity, "min-severity", string(doctor.SeverityWarning), "Minimum issue severity to report: warning or error")
 	fs.StringVar(&onlyKind, "only-kind", "", "Comma-separated list of resource kinds to check: service,ingress,pod,pvc")
+	fs.BoolVar(&fixHints, "fix-hints", false, "Print concrete kubectl remediation commands for each issue")
+	fs.StringVar(&htmlReport, "html-report", "", "Write a self-contained dark-mode HTML cluster health dashboard to path")
 	fs.BoolVar(&failOnIssues, "fail-on-issues", false, "Exit with code 1 if any issues are detected")
 	fs.BoolVar(&showVersion, "version", false, "Print version information and exit")
 
@@ -87,9 +91,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	report := doctor.FilterReport(
-		doctor.AnalyzeWithOptions(state, doctor.AnalyzeOptions{Kinds: kinds}),
+		doctor.AnalyzeWithOptions(state, doctor.AnalyzeOptions{
+			Kinds:           kinds,
+			IncludeFixHints: fixHints,
+		}),
 		doctor.Severity(minSeverity),
 	)
+
+	if strings.TrimSpace(htmlReport) != "" {
+		if err := doctor.WriteHTMLReport(htmlReport, report); err != nil {
+			fmt.Fprintf(stderr, "error: %v\n", err)
+			return 1
+		}
+	}
 
 	switch format {
 	case "json":
@@ -100,7 +114,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	case "table":
-		renderTable(stdout, report)
+		renderTable(stdout, report, fixHints)
 	}
 
 	if failOnIssues && report.Summary.TotalIssues > 0 {
@@ -109,7 +123,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func renderTable(w io.Writer, report doctor.Report) {
+func renderTable(w io.Writer, report doctor.Report, fixHints bool) {
 	if len(report.Issues) == 0 {
 		fmt.Fprintln(w, "No issues found.")
 	} else {
@@ -124,6 +138,21 @@ func renderTable(w io.Writer, report doctor.Report) {
 				iss.Kind, ns, iss.Name, iss.Severity, iss.Reason, iss.Message)
 		}
 		_ = tw.Flush()
+
+		if fixHints {
+			fmt.Fprintln(w, "\nFix hints:")
+			for _, iss := range report.Issues {
+				target := iss.Name
+				if iss.Namespace != "" {
+					target = iss.Namespace + "/" + iss.Name
+				}
+				hint := iss.FixHint
+				if hint == "" {
+					hint = doctor.FixHintForIssue(iss)
+				}
+				fmt.Fprintf(w, "  [%s %s (%s)]\n    %s\n", iss.Kind, target, iss.Reason, hint)
+			}
+		}
 	}
 
 	fmt.Fprintf(

@@ -29,7 +29,8 @@ const (
 )
 
 type AnalyzeOptions struct {
-	Kinds []Kind
+	Kinds           []Kind
+	IncludeFixHints bool
 }
 
 type Issue struct {
@@ -39,6 +40,7 @@ type Issue struct {
 	Severity  Severity `json:"severity"`
 	Reason    string   `json:"reason"`
 	Message   string   `json:"message"`
+	FixHint   string   `json:"fix_hint,omitempty"`
 }
 
 type Summary struct {
@@ -495,8 +497,11 @@ func AnalyzeWithOptions(state *ClusterState, opts AnalyzeOptions) Report {
 	})
 
 	report.Summary.TotalIssues = len(report.Issues)
-	for _, issue := range report.Issues {
-		switch issue.Severity {
+	for i := range report.Issues {
+		if opts.IncludeFixHints && report.Issues[i].FixHint == "" {
+			report.Issues[i].FixHint = FixHintForIssue(report.Issues[i])
+		}
+		switch report.Issues[i].Severity {
 		case SeverityError:
 			report.Summary.Errors++
 		case SeverityWarning:
@@ -505,6 +510,100 @@ func AnalyzeWithOptions(state *ClusterState, opts AnalyzeOptions) Report {
 	}
 
 	return report
+}
+
+// FixHintForIssue returns a concrete kubectl command sequence to diagnose and remediate an issue.
+func FixHintForIssue(iss Issue) string {
+	name := shellArg(iss.Name)
+	ns := nsFlag(iss.Namespace)
+
+	switch iss.Kind {
+	case "Service":
+		return fmt.Sprintf(
+			"kubectl describe svc %s%s && kubectl get endpoints %s%s && kubectl get events%s --field-selector involvedObject.name=%s",
+			name, ns, name, ns, ns, name,
+		)
+	case "Ingress":
+		return fmt.Sprintf(
+			"kubectl describe ingress %s%s && kubectl get svc%s && kubectl get events%s --field-selector involvedObject.name=%s",
+			name, ns, ns, ns, name,
+		)
+	case "Pod":
+		switch iss.Reason {
+		case "CrashLoopBackOff", "OOMKilled":
+			containerFlag := " --all-containers"
+			if c := extractContainerName(iss.Message); c != "" {
+				containerFlag = " -c " + shellArg(c)
+			}
+			return fmt.Sprintf(
+				"kubectl logs %s%s%s --previous --tail=100 && kubectl describe pod %s%s && kubectl get events%s --field-selector involvedObject.name=%s",
+				name, ns, containerFlag, name, ns, ns, name,
+			)
+		case "ImagePullBackOff", "ErrImagePull":
+			return fmt.Sprintf(
+				"kubectl describe pod %s%s && kubectl get events%s --field-selector involvedObject.name=%s",
+				name, ns, ns, name,
+			)
+		default:
+			return fmt.Sprintf(
+				"kubectl describe pod %s%s && kubectl logs %s%s --all-containers --tail=50 && kubectl get events%s --field-selector involvedObject.name=%s",
+				name, ns, name, ns, ns, name,
+			)
+		}
+	case "PersistentVolumeClaim":
+		return fmt.Sprintf(
+			"kubectl describe pvc %s%s && kubectl get events%s --field-selector involvedObject.name=%s && kubectl get storageclass",
+			name, ns, ns, name,
+		)
+	default:
+		kind := strings.ToLower(strings.TrimSpace(iss.Kind))
+		if kind == "" {
+			kind = "all"
+		}
+		return fmt.Sprintf(
+			"kubectl describe %s %s%s && kubectl get events%s --field-selector involvedObject.name=%s",
+			kind, name, ns, ns, name,
+		)
+	}
+}
+
+func nsFlag(ns string) string {
+	trimmed := strings.TrimSpace(ns)
+	if trimmed == "" {
+		return ""
+	}
+	return " -n " + shellArg(trimmed)
+}
+
+func shellArg(val string) string {
+	if val == "" {
+		return "''"
+	}
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		isSafe := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-' || c == ':' || c == '/'
+		if !isSafe {
+			return "'" + strings.ReplaceAll(val, "'", "'\\''") + "'"
+		}
+	}
+	return val
+}
+
+func extractContainerName(msg string) string {
+	const prefix = `container "`
+	idx := strings.Index(msg, prefix)
+	if idx < 0 {
+		return ""
+	}
+	rest := msg[idx+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return ""
+	}
+	return rest[:end]
 }
 
 func severityRank(s Severity) int {
